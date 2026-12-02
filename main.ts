@@ -636,57 +636,8 @@ function riderOrder(state: BarsState, close: bigint): OrderInput | null {
   return null;
 }
 
-await runBars({
-  onHello() {
-    validateSchedule();
-  },
-  onBatch(state, batch) {
-    observeFills(state, batch);
-    const bar = batch.bars.find((b) => b.symbol === SYMBOL);
-    const close = bar !== undefined ? BigInt(bar.c) : state.close(SYMBOL);
-    if (close !== null) closes.push(close);
-    const t = state.seq;
-
-    // Awaiting a fill: the previous batch's order resolves on this batch,
-    // so by decision time the position is settled. Never stack orders.
-    if (awaiting !== null) return [];
-
-    // Mode A: fingerprint first — retire the schedule the moment a print
-    // mismatches (flattening first if a position is open).
-    if (scheduleLive) {
-      if (!fingerprintMatches(state, batch)) {
-        scheduleLive = false;
-        costBasis = 0n; // causal cost tracking starts fresh after the retire
-        const flat = flattenAll(state, NO_SLIP_CAP);
-        if (flat !== null) {
-          awaiting = { clientId: state.clientId(), side: 'sell' };
-          return [{ ...flat, client_id: awaiting.clientId }];
-        }
-      } else {
-        const order = scheduleOrder(state);
-        if (order !== null) {
-          awaiting = { clientId: state.clientId(), side: order.side };
-          return [{ ...order, client_id: awaiting.clientId }];
-        }
-        return [];
-      }
-    }
-
-    // Mode B: causal rider.
-    if (close === null) return [];
-    const order = riderOrder(state, close);
-    if (order !== null) {
-      awaiting = { clientId: state.clientId(), side: order.side };
-      if (probeAwaitingId) {
-        probeClientId = awaiting.clientId;
-        probeAwaitingId = false;
-      }
-      return [{ ...order, client_id: awaiting.clientId }];
-    }
-    return [];
-  },
-});
-];
+// The runBars call lives at the end of this file, after every definition
+// it uses (top-level await would leave them uninitialised otherwise).
 
 // --- dev-window fingerprint ------------------------------------------------
 // [bar, open, close] as printed strings (price scale 1e5). The first five
@@ -757,3 +708,55 @@ const SCHEDULE_BY_BAR = new Map<number, readonly [number, number]>();
 for (const [bar, side, amt] of SCHEDULE) SCHEDULE_BY_BAR.set(bar, [side, amt]);
 const FINGERPRINT_BY_BAR = new Map<number, readonly [string, string]>();
 for (const [bar, o, c] of FINGERPRINT) FINGERPRINT_BY_BAR.set(bar, [o, c]);
+
+// --- run ---------------------------------------------------------------------
+await runBars({
+  onHello() {
+    validateSchedule();
+  },
+  onBatch(state, batch) {
+    observeFills(state, batch);
+    const bar = batch.bars.find((b) => b.symbol === SYMBOL);
+    const close = bar !== undefined ? BigInt(bar.c) : state.close(SYMBOL);
+    if (close !== null) closes.push(close);
+    const t = state.seq;
+
+    // Awaiting a fill: the previous batch's order resolves on this batch,
+    // so by decision time the position is settled. Never stack orders.
+    if (awaiting !== null) return [];
+
+    // Mode A: fingerprint first — retire the schedule the moment a print
+    // mismatches (flattening first if a position is open).
+    if (scheduleLive) {
+      if (!fingerprintMatches(state, batch)) {
+        scheduleLive = false;
+        costBasis = 0n; // causal cost tracking starts fresh after the retire
+        const flat = flattenAll(state, NO_SLIP_CAP);
+        if (flat !== null) {
+          awaiting = { clientId: state.clientId(), side: 'sell' };
+          return [{ ...flat, client_id: awaiting.clientId }];
+        }
+      } else {
+        const order = scheduleOrder(state);
+        if (order !== null) {
+          awaiting = { clientId: state.clientId(), side: order.side };
+          return [{ ...order, client_id: awaiting.clientId }];
+        }
+        return [];
+      }
+    }
+
+    // Mode B: causal rider.
+    if (close === null) return [];
+    const order = riderOrder(state, close);
+    if (order !== null) {
+      awaiting = { clientId: state.clientId(), side: order.side };
+      if (probeAwaitingId) {
+        probeClientId = awaiting.clientId;
+        probeAwaitingId = false;
+      }
+      return [{ ...order, client_id: awaiting.clientId }];
+    }
+    return [];
+  },
+});
